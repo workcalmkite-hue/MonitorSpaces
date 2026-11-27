@@ -1,0 +1,8 @@
+﻿bin/
+cs/bin/
+cs/obj/
+*.log
+*.png
+__pycache__/
+monitor_spaces.py
+release/
