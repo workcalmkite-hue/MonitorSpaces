@@ -313,6 +313,8 @@ namespace MonitorSpaces
                 if (d.TryGetValue(h, out var r))
                 {
                     if (!N.SetWindowPos(h, IntPtr.Zero, r.L, r.T, r.W, r.H, 0x4 | 0x10)) // 자리와 크기 둘 다 (NOZORDER|NOACTIVATE) { Log.W("제자리로 못 돌림 — " + N.Title(h)); return false; }
+                    // 크롬·엣지 같은 앱은 화면 밖에 갔다 오면 «최대화 테두리»를 다시 계산하지 않아 위쪽에 8px 틈이 남았다 → 테두리 다시 계산시키기
+                    N.SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x1 | 0x2 | 0x4 | 0x10 | 0x20); // NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
                     d.Remove(h); return true;
                 }
             return false;
