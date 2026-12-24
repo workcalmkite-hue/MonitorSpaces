@@ -20,7 +20,34 @@ namespace MonitorSpaces
 {
     static class Cfg
     {
-        public const bool Natural = false;       // 사용자 지정: 오른쪽으로 밀면 오른쪽 칸으로 간다 (true면 손가락 따라 화면이 움직임)
+        /// <summary>넘기는 방향. true = 손가락을 따라 화면이 움직임(맥 기본), false = 오른쪽으로 밀면 오른쪽 화면. 트레이 메뉴에서 바꾼다</summary>
+        public static bool Natural { get; private set; } = true;
+        static readonly string SettingsPath = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MonitorSpaces", "settings.ini");
+
+        /// <summary>저장해 둔 방향을 읽는다. 파일이 없거나 못 읽으면 맥 기본</summary>
+        public static void Load()
+        {
+            try
+            {
+                if (!File.Exists(SettingsPath)) return;
+                foreach (var line in File.ReadAllLines(SettingsPath))
+                {
+                    var kv = line.Split('=', 2);
+                    if (kv.Length == 2 && kv[0].Trim() == "Natural" && bool.TryParse(kv[1].Trim(), out var v)) Natural = v;
+                }
+            }
+            catch (Exception e) { Log.W("설정을 못 읽음 — " + e.Message); }
+        }
+
+        /// <summary>방향을 바로 바꾸고 파일에 저장한다</summary>
+        public static void SetNatural(bool v)
+        {
+            Natural = v;
+            try { Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)); File.WriteAllText(SettingsPath, "Natural=" + (v ? "true" : "false") + Environment.NewLine); }
+            catch (Exception e) { Log.W("설정을 못 저장함 (이번에 켜 둔 동안만 적용) — " + e.Message); }
+        }
+
         public const double PadPerScreen = 0.25;  // 맥 실측: 손가락이 트랙패드 폭의 16% 갈 때 화면 65~70% → 약 4배 // 트랙패드 가로폭의 몇 배를 밀면 화면 한 장만큼 움직일지
         public const double StartRatio = 0.008;   // 이만큼 움직여야 «가로 밀기» 시작으로 본다
         public const double MissionPad = 0.35;   // 트랙패드 세로폭의 이 비율을 올리면 다 펼쳐진다
@@ -41,6 +68,51 @@ namespace MonitorSpaces
         {
             try { File.AppendAllText(Path, DateTime.Now.ToString("HH:mm:ss.fff ") + s + Environment.NewLine, Encoding.UTF8); } catch { }
         }
+    }
+
+    // ------------------------------------------------------------------ 트레이 아이콘
+    /// <summary>작업표시줄 알림 영역 아이콘 — 오른쪽 클릭: 넘기는 방향 고르기, 종료</summary>
+    class Tray : IDisposable
+    {
+        readonly NotifyIcon icon;
+        public readonly ToolStripMenuItem Follow = new("손가락을 따라 화면이 움직이기 (맥 기본)");
+        public readonly ToolStripMenuItem Reverse = new("오른쪽으로 밀면 오른쪽 화면");
+        public readonly ToolStripMenuItem Quit = new("종료");
+
+        public Tray()
+        {
+            Follow.Click += (s, e) => Pick(true);
+            Reverse.Click += (s, e) => Pick(false);
+            Quit.Click += (s, e) => Application.Exit();   // ApplicationExit 에서 비켜 둔 창을 제자리로 돌린다
+            var menu = new ContextMenuStrip();
+            menu.Items.AddRange(new ToolStripItem[] { Follow, Reverse, new ToolStripSeparator(), Quit });
+            Mark();
+            icon = new NotifyIcon { Icon = MakeIcon(), Text = "MonitorSpaces", ContextMenuStrip = menu, Visible = true };
+        }
+
+        void Pick(bool natural)
+        {
+            Cfg.SetNatural(natural); Mark();
+            Log.W("넘기는 방향 — " + (natural ? Follow.Text : Reverse.Text));
+        }
+        void Mark() { Follow.Checked = Cfg.Natural; Reverse.Checked = !Cfg.Natural; }
+
+        /// <summary>나란한 칸 두 개 그림 (앞 칸은 파랑)</summary>
+        static System.Drawing.Icon MakeIcon()
+        {
+            using var b = new System.Drawing.Bitmap(32, 32);
+            using (var g = System.Drawing.Graphics.FromImage(b))
+            {
+                g.FillRectangle(System.Drawing.Brushes.White, 1, 5, 30, 22);
+                using var blue = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(10, 132, 255));
+                using var gray = new System.Drawing.SolidBrush(System.Drawing.Color.FromArgb(120, 120, 128));
+                g.FillRectangle(blue, 3, 7, 16, 18);
+                g.FillRectangle(gray, 21, 7, 8, 18);
+            }
+            return System.Drawing.Icon.FromHandle(b.GetHicon());
+        }
+
+        public void Dispose() { icon.Visible = false; icon.Dispose(); }   // 안 지우면 끈 뒤에도 아이콘이 남아 보인다
     }
 
     // ------------------------------------------------------------------ Win32
@@ -691,6 +763,17 @@ namespace MonitorSpaces
             Release();
         }
 
+        /// <summary>테스트: 방향 설정과 상관없이 «손가락»을 오른쪽(+)·왼쪽(-)으로 민다. 넘어간 칸 수(+1 오른쪽 칸, -1 왼쪽 칸)를 돌려준다</summary>
+        public int TestFinger(int px)
+        {
+            StartDrag(pads.Values.FirstOrDefault());
+            if (!dragging) { Log.W("방향 테스트: 시작 안 됨"); return 0; }
+            int before = cur; var m = mon;
+            for (int i = 1; i <= 12; i++) { Drag(px * i / 12.0); Thread.Sleep(8); }
+            Release();
+            return Windows.Build(m).cur - before;
+        }
+
         double downAt, prepAt;
         bool prepared;
 
@@ -905,12 +988,49 @@ namespace MonitorSpaces
             t.Start();
         }
 
+        /// <summary>최대화 창 2개를 띄우고 가운데 칸에서 손가락을 오른쪽으로 밀어, 메뉴에서 고른 방향대로 가는지 본다. 끝나면 원래 설정으로 되돌린다</summary>
+        static void DirectionTest(Engine engine, Tray tray)
+        {
+            bool saved = Cfg.Natural; int bad = 0, k = 0;
+            var b = System.Windows.Forms.Screen.FromPoint(Cursor.Position).Bounds;
+            var forms = new List<Form>();
+            for (int i = 1; i <= 2; i++)
+            {
+                var f = new Form { Text = $"방향 테스트 {i}", StartPosition = FormStartPosition.Manual, Location = new System.Drawing.Point(b.X + 100, b.Y + 100) };
+                f.Show(); f.WindowState = FormWindowState.Maximized; forms.Add(f);
+            }
+            Windows.Build(N.MonitorFromWindow(forms[0].Handle, 2));   // 칸 순서를 띄운 순서(1, 2)로 굳힌다 — 안 하면 먼저 활성화한 1번이 맨 끝 칸이 된다
+            var steps = new (bool natural, int finger, int want)[] { (true, +900, -1), (true, -900, +1), (false, +900, +1), (false, -900, -1) };
+            var t = new System.Windows.Forms.Timer { Interval = 1200 };
+            t.Tick += (s, e) =>
+            {
+                if (k % 2 == 0 && k / 2 < steps.Length) { Windows.Activate(forms[0].Handle); k++; return; }   // 양옆에 칸이 있는 자리에서 시작
+                if (k / 2 < steps.Length)
+                {
+                    var st = steps[k / 2]; k++;
+                    (st.natural ? tray.Follow : tray.Reverse).PerformClick();
+                    Cfg.Load();                                            // 파일에 저장된 값으로 다시 읽어도 같은지
+                    int got = engine.TestFinger(st.finger);
+                    bool ok = got == st.want && Cfg.Natural == st.natural && tray.Follow.Checked == st.natural && tray.Reverse.Checked == !st.natural;
+                    if (!ok) bad++;
+                    Log.W($"[방향 테스트] {(st.natural ? "맥 기본" : "오른쪽=오른쪽")} 손가락 {(st.finger > 0 ? "→" : "←")} : 칸 {got:+0;-0;0} (기대 {st.want:+0;-0}) {(ok ? "OK" : "틀림!")}");
+                    return;
+                }
+                t.Stop(); Cfg.SetNatural(saved);
+                foreach (var f in forms) f.Close();
+                Log.W($"[방향 테스트] 끝 — 틀린 횟수 {bad}");
+                tray.Quit.PerformClick();
+            };
+            t.Start();
+        }
+
         [STAThread]
         static void Main(string[] args)
         {
             using var mutex = new Mutex(true, "Local\\monitor_spaces_mutex", out bool first);
             if (!first) { Log.W("이미 실행 중 — 종료"); return; }
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+            Cfg.Load();
             int rescued = Windows.RescueStranded();
             if (rescued > 0) Log.W($"지난번에 화면 밖에 남은 창 {rescued}개를 데려옴");
             Application.ApplicationExit += (s, e) => Windows.RestoreAll();
@@ -925,6 +1045,8 @@ namespace MonitorSpaces
             keepHook = onFg; // 대리자가 GC로 사라지면 훅이 죽는다
             Application.EnableVisualStyles();
             var engine = new Engine();
+            using var tray = new Tray();
+            if (args.Contains("--direction-test")) DirectionTest(engine, tray);
             if (args.Contains("--order-test")) OrderTest(engine);
             if (args.Contains("--thumb-test")) // 칸마다: 덮개를 0 위치에 띄운 모습이 실제 화면과 같은지
             {
